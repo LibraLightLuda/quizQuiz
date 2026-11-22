@@ -34,11 +34,20 @@ export default defineConfig(({ mode }) => {
           cleanupOutdatedCaches: true,
           navigateFallback: `${base}index.html`,
           globPatterns: ['**/*.{js,css,html,webmanifest}', 'icons/*.png', 'illustrations/characters/*.webp', 'illustrations/ui/*.webp', 'illustrations/number-path/*.webp', 'illustrations/stories/covers/*.webp'],
+          globIgnores: ['**/SpaceMode-*'],
           additionalManifestEntries: [1, 2, 3].map((scene) => ({
             url: `${base}illustrations/stories/sprout-rain-umbrella/scene-${scene}.webp`,
             revision: null
           })),
           runtimeCaching: [{
+            urlPattern: /\/(?:space\/(?:[a-z-]+\.jpg|(?:tycho-terrain|olympus-terrain|galilean-vectors)-v\d+\.bin)|assets\/SpaceMode-[^/]+\.(?:js|css))$/,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'learning-space-v1',
+              cacheableResponse: { statuses: [200] },
+              expiration: { maxEntries: 28, maxAgeSeconds: 60 * 60 * 24 * 90, purgeOnQuotaError: true }
+            }
+          }, {
             urlPattern: /\/illustrations\//,
             handler: 'CacheFirst',
             options: {

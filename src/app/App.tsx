@@ -50,6 +50,7 @@ const StoryMode = lazy(() => import('../story/StoryMode'));
 const BalanceMode = lazy(() => import('../balance/BalanceMode'));
 const NumberPathMode = lazy(() => import('../number-path/NumberPathMode'));
 const BlockGardenMode = lazy(() => import('../block-garden/BlockGardenMode'));
+const SpaceMode = lazy(() => import('../space/SpaceMode'));
 const praiseMessages = ['잘했어요!', '정답이에요!', '대단해요!', '멋져요!', '최고예요!', '한 문제 더!'];
 const gentleMessages = ['같이 찾아볼까요?', '다른 친구도 만나봐요!', '천천히 다시 볼까요?', '모리가 함께할게요!'];
 const praiseMessagesEn = ['Great job!', 'That is right!', 'Amazing!', 'Wonderful!', 'Excellent!', 'One more!'];
@@ -141,6 +142,7 @@ function App() {
   const [balanceOpen, setBalanceOpen] = useState(false);
   const [numberPathOpen, setNumberPathOpen] = useState(false);
   const [blockGardenOpen, setBlockGardenOpen] = useState(false);
+  const [spaceOpen, setSpaceOpen] = useState(false);
   const [growthOpen, setGrowthOpen] = useState(false);
   const [remainingMs, setRemainingMs] = useState<number | null>(null);
   const [timerAnnouncement, setTimerAnnouncement] = useState('');
@@ -751,6 +753,21 @@ function App() {
     );
   }
 
+  if (spaceOpen) {
+    return (
+      <div className={`app-shell ${activeAnimations ? '' : 'reduce-motion'}`}>
+        <Suspense fallback={<GameLoading />}>
+          <SpaceMode
+            onExit={() => setSpaceOpen(false)}
+            animationsEnabled={activeAnimations}
+            ttsEnabled={state.settings.tts}
+            speechRate={state.settings.speechRate}
+          />
+        </Suspense>
+      </div>
+    );
+  }
+
   if (blockGardenOpen) {
     return (
       <div className={`app-shell ${activeAnimations ? '' : 'reduce-motion'}`}>
@@ -845,6 +862,11 @@ function App() {
             <button className="subject-card block-garden" onClick={() => setBlockGardenOpen(true)}>
               <span className="subject-icon" aria-hidden="true"><BlockGardenIcon /></span>
               <span className="subject-copy"><strong>{t('빈칸 정원', 'Block Garden')}</strong><small>{t('세 조각을 놓아 빈칸을 지켜요', 'Place three pieces and protect open spaces')}</small></span>
+              <span className="arrow" aria-hidden="true">›</span>
+            </button>
+            <button className="subject-card space-experience" onClick={() => { setSpaceOpen(true); window.scrollTo(0,0); }}>
+              <span className="subject-icon" aria-hidden="true">🪐</span>
+              <span className="subject-copy"><strong>{t('우주 체험','Space Explorer')}</strong><small>{t('태양계와 별자리를 관측해요','Explore planets and constellations')}</small></span>
               <span className="arrow" aria-hidden="true">›</span>
             </button>
             </div>
