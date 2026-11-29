@@ -141,3 +141,60 @@ test('동작 줄이기를 존중하고 화성의 올림푸스산을 실제 고�
   await expect(page.locator('.space-stage canvas')).toHaveAttribute('data-relief-world', 'mars');
   await expect(page.getByRole('slider', { name: '비추는 빛의 방향' })).toBeVisible();
 });
+
+test('추천 관측에서 달의 위치를 움직이고 같은 장면을 링크로 다시 연다',async ({ page, context })=>{
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await start(page);
+  await page.getByRole('button',{ name: '지구와 달의 거리' }).click();
+  const clock = page.locator('time[aria-label="모형 시각"]');
+  await page.getByLabel('관측 날짜',{ exact: true }).fill('2024-04-08');
+  await page.getByLabel('관측 시·분',{ exact: true }).fill('18:17');
+  await expect(clock).toHaveAttribute('datetime','2024-04-08T18:17:00.000Z');
+  const distance = page.locator('.space-distance-values').getByText(/384,400 km/);
+  const lunar = page.locator('.space-measurement line');
+  await expect(distance).toBeVisible();
+  await expect(lunar).toBeVisible();
+  const initialX = await lunar.getAttribute('x2');
+  await page.getByRole('button',{ name: '한 단계 이후' }).click();
+  await expect(clock).toHaveAttribute('datetime','2024-04-08T19:17:00.000Z');
+  await expect(lunar).not.toHaveAttribute('x2',initialX!);
+  await expect(distance).toBeVisible();
+
+  await page.getByText('보기 설정',{ exact: true }).click();
+  await page.getByRole('button',{ name: '이름표 표시' }).click();
+  await expect(page.locator('.space-stage .space-tag')).toHaveCount(0);
+  await page.getByText('관측 노트',{ exact: true }).click();
+  await page.getByRole('button',{ name: '관측 링크 공유' }).click();
+  const url = await page.getByRole('textbox',{ name: '공유 주소' }).inputValue();
+  const restored = await context.newPage();
+  await restored.goto(url);
+  await expect(restored.locator('time')).toHaveAttribute('datetime','2024-04-08T19:17:00.000Z');
+  await expect(restored.locator('.space-stage .space-tag')).toHaveCount(0);
+  await expect(restored.locator('.space-measurement line')).toBeVisible();
+  await expect(restored.locator('.space-distance-values')).toContainText('384,400 km');
+  await restored.getByRole('button',{ name: '홈으로 돌아가기' }).click();
+  expect(new URL(restored.url()).hash).toBe('');
+});
+
+test('실제 축척에서도 목성 위성계를 열고 거리 쌍을 다시 고를 수 있다',async ({ page })=>{
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await start(page);
+  await page.getByRole('button',{ name: '목성의 네 위성' }).click();
+  await expect(page.locator('.space-stage-title')).toContainText('목성');
+  await page.getByRole('button',{ name: '실제 비율로' }).click();
+  await expect(page.locator('.space-stage-title')).toContainText('실제 비율');
+  await expect(page.locator('.space-stage').getByRole('button',{ name: '칼리스토',exact: true })).toBeVisible();
+  await page.getByText('천체 거리 재기',{ exact: true }).click();
+  await page.getByRole('combobox',{ name: '시작 천체' }).selectOption('mars');
+  await page.getByRole('combobox',{ name: '도착 천체' }).selectOption('mars');
+  await expect(page.getByRole('button',{ name: '두 천체 담기' })).toBeDisabled();
+  await page.getByRole('combobox',{ name: '도착 천체' }).selectOption('earth');
+  await page.getByRole('button',{ name: '두 천체 담기' }).click();
+  await expect(page.locator('.space-measurement line')).toBeVisible();
+  await expect(page.locator('.space-distance-values')).toContainText('AU');
+  const distance = page.locator('.space-distance-values dd').first();
+  const before = await distance.textContent();
+  await page.getByRole('button',{ name: '한 단계 이전' }).click();
+  await expect(distance).not.toHaveText(before!);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(await page.evaluate(()=>innerWidth));
+});

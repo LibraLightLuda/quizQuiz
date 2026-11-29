@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { AU_KM, WORLDS } from './spaceData';
 import { elevationAt, galileanPosition, MISSION_HOURS, readMoonVectors, readTerrain, TERRAIN, terrainProfile } from './spaceDetailData';
 import { add, cameraBasis, hitSphere, length, project, radiusFor, rayAt, scale, sceneAt, sub, zoomCamera, type Camera, type Vec } from './spaceMath';
+import { DEFAULT_LAYERS, distanceKm, pairCamera, readSharedObservation, sharedUrl, type Location, type Pair } from './spaceObservation';
 
 describe('space viewer coordinates',()=>{
   it('keeps the point under an off-center pointer in place while zooming',()=>{
@@ -38,6 +39,34 @@ describe('space viewer coordinates',()=>{
 });
 
 describe('observation data', () => {
+  it('fits both measured bodies on a narrow screen and reads their physical distance', () => {
+    const pair: Pair = ['earth','moon'];
+    const aspect = .55;
+    for (const viewScale of ['map','real'] as const) {
+      const scene = sceneAt(420,viewScale);
+      const camera = pairCamera(scene,pair,aspect);
+      const basis = cameraBasis(camera,scene.position.earth,aspect);
+      for (const id of pair) {
+        const point = project(scene.position[id],basis);
+        expect(Math.max(Math.abs(point.x),Math.abs(point.y))).toBeLessThan(.75);
+      }
+    }
+    expect(distanceKm(sceneAt(420,'real'),pair)).toBeCloseTo(384400,3);
+  });
+
+  it('round trips a shared view on a Pages subpath and rejects invalid coordinates and worlds', () => {
+    const location: Location = { focus: null, selected: 'moon', scale: 'real', days: 20.125, light: 28,
+      camera: { offset: [1,2,3], distance: 4, yaw: .9, pitch: -.5 } };
+    const observation = { location, layers: { ...DEFAULT_LAYERS, labels: false }, pair: ['earth','moon'] as Pair };
+    const url = new URL(sharedUrl('https://example.test/quizQuiz/?lang=ko#other',observation));
+    expect(url.pathname+url.search).toBe('/quizQuiz/?lang=ko');
+    expect(readSharedObservation(url.hash)).toEqual(observation);
+    expect(readSharedObservation('#space=%E0')).toBeNull();
+    expect(readSharedObservation(url.hash.replace('moon','constructor'))).toBeNull();
+    const invalid = { ...observation, location: { ...location, camera: { ...location.camera, distance: -1 } } };
+    expect(readSharedObservation(new URL(sharedUrl(url.href,invalid)).hash)).toBeNull();
+  });
+
   it('interpolates signed elevations and measures the transect in physical units', () => {
     const tycho = TERRAIN.tycho;
     const bytes = new DataView(new ArrayBuffer(12));

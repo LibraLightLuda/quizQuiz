@@ -15,12 +15,18 @@ test('방문한 우주 체험을 하위 경로에서 오프라인으로 다시 �
       && keys.some(key=>/\/SpaceMode-[^/]+\.js$/.test(key.url))
       && keys.some(key=>/\/SpaceMode-[^/]+\.css$/.test(key.url));
   })).toBe(true);
+  await page.getByRole('button',{ name: '지구와 달의 거리' }).click();
+  await page.getByText('관측 노트',{ exact: true }).click();
+  await page.getByRole('button',{ name: '관측 링크 공유' }).click();
+  const url = await page.getByRole('textbox',{ name: '공유 주소' }).inputValue();
+  await expect(page.locator('.space-distance-values')).toContainText('384,400 km');
+  const restored = await context.newPage();
   await context.setOffline(true);
-  await page.reload();
-  await page.getByRole('button',{ name: /우주 체험 태양계와/ }).click();
-  await expect(page.getByRole('heading',{name:'우주 체험'})).toBeVisible();
-  await page.getByRole('button',{name:'별자리',exact:true}).click();
-  await expect(page.getByRole('heading',{name:'별자리 관측실'})).toBeVisible();
+  await restored.goto(url);
+  await expect(restored.getByRole('heading',{name:'우주 체험'})).toBeVisible();
+  await expect(restored.locator('.space-distance-values')).toContainText('384,400 km');
+  await restored.getByRole('button',{name:'별자리',exact:true}).click();
+  await expect(restored.getByRole('heading',{name:'별자리 관측실'})).toBeVisible();
 });
 
 test('한 번 열어 본 측정 지도와 위성 좌표를 오프라인에서도 사용한다', async ({ page, context }) => {

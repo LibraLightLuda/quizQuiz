@@ -142,7 +142,7 @@ function App() {
   const [balanceOpen, setBalanceOpen] = useState(false);
   const [numberPathOpen, setNumberPathOpen] = useState(false);
   const [blockGardenOpen, setBlockGardenOpen] = useState(false);
-  const [spaceOpen, setSpaceOpen] = useState(false);
+  const [spaceOpen, setSpaceOpen] = useState(()=>window.location.hash.startsWith('#space='));
   const [growthOpen, setGrowthOpen] = useState(false);
   const [remainingMs, setRemainingMs] = useState<number | null>(null);
   const [timerAnnouncement, setTimerAnnouncement] = useState('');
@@ -758,7 +758,12 @@ function App() {
       <div className={`app-shell ${activeAnimations ? '' : 'reduce-motion'}`}>
         <Suspense fallback={<GameLoading />}>
           <SpaceMode
-            onExit={() => setSpaceOpen(false)}
+            onExit={() => {
+              if (window.location.hash.startsWith('#space=')) {
+                window.history.replaceState(null,'',window.location.pathname+window.location.search);
+              }
+              setSpaceOpen(false);
+            }}
             animationsEnabled={activeAnimations}
             ttsEnabled={state.settings.tts}
             speechRate={state.settings.speechRate}

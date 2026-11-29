@@ -3,30 +3,25 @@ import type { SpeechRate } from '../domain/types';
 import { useLocale } from '../i18n/LocaleContext';
 import { cancelSpeech, speak, speechSupported } from '../services/speechService';
 import { JPL, LUNAR_MAP, MOONS, NASA_FACTS, NASA_MOONS, NASA_TEMPERATURES, PLANETS, SCOPE, WORLDS } from './spaceData';
-import { add, angles, cameraBasis, clamp, FOV, hitSphere, LIVE_DAYS_PER_SECOND, olympusDirection, orientSurface, radiusFor, rayAt, RADIANS, scale, sceneAt, spinAt, sub, tychoDirection, TYCHO, unit, zoomCamera, type Camera, type Scene, type Vec } from './spaceMath';
+import { add, angles, cameraBasis, clamp, FOV, hitSphere, LIVE_DAYS_PER_SECOND, olympusDirection, orientSurface, radiusFor, rayAt, scale, sceneAt, spinAt, sub, tychoDirection, TYCHO, unit, zoomCamera, type Camera, type Scene, type Vec } from './spaceMath';
 import { createRenderer, tychoMarker, type View } from './spaceRenderer';
+import { asLocation, DAY, DEFAULT_LAYERS, EPOCH, FIRST_DAY, GUIDES, isoAt, LAST_DAY, moonSystemCamera, origin, pairCamera, readSharedObservation, sharedUrl, today, type Guide, type Layers, type Location, type Pair } from './spaceObservation';
+import { DistanceTool, MeasurementLine } from './SpaceTools';
 import { SpaceLab } from './SpaceLab';
 import { NightSky } from './NightSky';
 import { JupiterClock, TerrainViewer } from './SpaceDetails';
 import './space.css';
 
 type Tab = 'observe' | 'lab' | 'sky' | 'tycho' | 'olympus' | 'jupiter-clock';
-type Location = { focus: string | null; selected: string; camera: Camera; scale: Scene['scale']; days: number; light: number | null };
 type Saved = { title: string; location: Location };
 type Point = { x: number; y: number };
-type Playback = 'live' | 0 | -1 | 1 | 20;
+type Playback = 'live' | 0 | -20 | -1 | 1 | 20;
 type ObservationFrame = { view: View; scene: Scene; days: number };
-const EPOCH = Date.UTC(2000,0,1,12);
-const DAY = 86400000;
-const FIRST_DAY = -73048;
-const LAST_DAY = 18625;
-const TODAY = () => clamp((Date.now()-EPOCH)/DAY,FIRST_DAY,LAST_DAY);
 const SAVE_KEY = 'numbercal.space.observations.v1';
 const INTRO_KEY = 'numbercal.space.intro.v1';
-const origin: Vec = [0,0,0];
 
 function initialLocation(): Location {
-  const days = TODAY();
+  const days = today();
   const scene = sceneAt(days,'map');
   const sunward = angles(unit(sub(scene.position.sun,scene.position.earth)));
   return { focus: 'earth', selected: 'earth', scale: 'map', days, light: null, camera: { offset: origin, distance: 6.2, pitch: .32, yaw: sunward.yaw+.33 } };
@@ -36,33 +31,31 @@ function notes(): Saved[] {
   try {
     const raw: unknown = JSON.parse(localStorage.getItem(SAVE_KEY) ?? '[]');
     if (!Array.isArray(raw)) return [];
-    return raw.filter(item => {
-      const l = item?.location;
-      const c = l?.camera;
-      return typeof item.title === 'string' && typeof l?.selected === 'string' && Object.hasOwn(WORLDS,l.selected)
-        && (l.focus === null || typeof l.focus === 'string' && Object.hasOwn(WORLDS,l.focus))
-        && (l.scale === 'map' || l.scale === 'real') && Number.isFinite(l.days)
-        && (l.light === null || Number.isFinite(l.light))
-        && c && Number.isFinite(c.distance) && c.distance > 0 && Number.isFinite(c.yaw) && Number.isFinite(c.pitch)
-        && Array.isArray(c.offset) && c.offset.length === 3 && c.offset.every(Number.isFinite);
-    }).slice(0,8);
+    return raw.filter(item=>typeof item?.title === 'string' && asLocation(item.location)).slice(0,8);
   } catch { return []; }
 }
 
 export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speechRate }: { onExit: () => void; animationsEnabled: boolean; ttsEnabled: boolean; speechRate: SpeechRate }) {
   const { t, locale } = useLocale();
+  const [shared] = useState(()=>readSharedObservation(window.location.hash));
   const [tab,setTab] = useState<Tab>('observe');
   const [showIntro, setShowIntro] = useState(() => {
-    try { return localStorage.getItem(INTRO_KEY) !== 'seen'; }
+    try { return !shared && localStorage.getItem(INTRO_KEY) !== 'seen'; }
     catch { return true; }
   });
-  const [location,setLocation] = useState(initialLocation);
+  const [location,setLocation] = useState(()=>shared?.location ?? initialLocation());
   const [previous,setPrevious] = useState<Location>();
   const [observations,setObservations] = useState(notes);
   const [noteStatus,setNoteStatus] = useState('');
   const [speaking,setSpeaking] = useState(false);
-  const [axis,setAxis] = useState(false);
-  const [speed,setSpeed] = useState<Playback>('live');
+  const [layers,setLayers] = useState<Layers>(shared?.layers ?? DEFAULT_LAYERS);
+  const [speed,setSpeed] = useState<Playback>(shared ? 0 : 'live');
+  const [stepHours,setStepHours] = useState(1);
+  const [pair,setPair] = useState<Pair>(shared?.pair ?? ['earth','moon']);
+  const [measuring,setMeasuring] = useState(Boolean(shared?.pair));
+  const [guide,setGuide] = useState<Guide>();
+  const [shareLink,setShareLink] = useState('');
+  const [shareStatus,setShareStatus] = useState('');
   const [query,setQuery] = useState('');
   const [finder,setFinder] = useState(false);
   const [displayedFrame,setDisplayedFrame] = useState<ObservationFrame>();
@@ -82,11 +75,12 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
   const name = t(...world.name);
   const reference = useMemo(() => sceneAt(location.days,location.scale),[location.days,location.scale]);
   const view = displayedFrame?.view;
-  const date = new Date(EPOCH+(noGl ? location.days : displayedFrame?.days ?? location.days)*DAY);
+  const days = noGl ? location.days : displayedFrame?.days ?? location.days;
+  const dateIso = isoAt(days);
   const dayFormat = useMemo(() => new Intl.DateTimeFormat(locale,{ dateStyle: 'medium',timeZone: 'UTC' }),[locale]);
   const timeFormat = useMemo(() => new Intl.DateTimeFormat(locale,{ hour: '2-digit',minute: '2-digit',hourCycle: 'h23',timeZone: 'UTC' }),[locale]);
   const rate = !animationsEnabled || noGl ? 0 : speed === 'live' ? LIVE_DAYS_PER_SECOND : speed;
-  const maxDistance = location.scale === 'real' ? 2150 : 450;
+  const maxDistance = Math.max(location.camera.distance,location.scale === 'real' ? 2150 : 450);
 
   useEffect(() => {
     const stop = () => cancelAnimationFrame(flight.current);
@@ -143,7 +137,7 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
       const days = clock.current;
       if (!active) return;
       const scene = days === location.days ? reference : sceneAt(days,location.scale,reference.orbits);
-      const snapshot = { view: active.render({ scene, ...location, axis, ...size, days }), scene, days };
+      const snapshot = { view: active.render({ scene, ...location, ...layers, ...size, days, measured: measuring ? pair : null }), scene, days };
       drawnFrame.current = snapshot;
       if (publish) setDisplayedFrame(snapshot);
     };
@@ -177,7 +171,7 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
       cancelAnimationFrame(request);
       document.removeEventListener('visibilitychange',resetClock);
     };
-  },[axis,location,onScreen,rate,reference,revision,size,tab]);
+  },[layers,location,measuring,onScreen,pair,rate,reference,revision,size,tab]);
 
   function currentScene() {
     const frame = drawnFrame.current;
@@ -238,6 +232,7 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
   }
 
   function choose(id: string, landmark?: 'tycho' | 'olympus') {
+    setGuide(undefined);
     const body = WORLDS[id];
     const radius = radiusFor(body,location.scale);
     const scene = currentScene();
@@ -252,13 +247,54 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
   }
 
   function overview() {
+    setGuide(undefined);
     const aspect = Math.max(.5,size.width/size.height);
     const extent = location.scale === 'real' ? 315 : 62;
     navigate({ ...location, focus: null, light: null, camera: { offset: origin, distance: extent*(2.15/Math.min(1,aspect)+.8), yaw: .1, pitch: 1.22 } });
   }
 
+  function orbitalView(above: boolean) {
+    moveCamera(camera=>({ ...camera, pitch: above ? 1.52 : .045 }));
+  }
+
+  function toggleLayer(layer: keyof Layers) {
+    setLayers(current=>({ ...current, [layer]: !current[layer] }));
+  }
+
+  function frameMeasurement(selection: Pair) {
+    const scene = currentScene();
+    setSpeed(0);
+    navigate({ ...location, focus: selection[0], selected: selection[0], light: null,
+      camera: pairCamera(scene,selection,Math.max(.4,size.width/size.height)) });
+  }
+
+  function guideLocation(id: Guide, scene: Scene): Pick<Location,'focus'|'selected'|'camera'> {
+    const aspect = Math.max(.4,size.width/size.height);
+    if (id==='lunar') return { focus: 'earth', selected: 'earth', camera: pairCamera(scene,['earth','moon'],aspect) };
+    if (id==='jovian') return { focus: 'jupiter', selected: 'jupiter', camera: moonSystemCamera(scene,'jupiter','callisto',aspect) };
+    const extent = scene.scale==='real' ? 17 : 19;
+    return { focus: null, selected: 'mercury',
+      camera: { offset: origin, yaw: .12, pitch: 1.52, distance: extent*1.20/(FOV*Math.min(aspect,1)) } };
+  }
+
+  function openGuide(id: Guide) {
+    if (showIntro) dismissIntro();
+    setGuide(id);
+    setLayers(current=>({ ...current, orbits: true, labels: true }));
+    setFinder(false);
+    setSpeed(0);
+    setStepHours(id==='lunar' ? 1 : 24);
+    setMeasuring(id==='lunar');
+    if (id==='lunar') setPair(['earth','moon']);
+    navigate({ ...location, ...guideLocation(id,currentScene()), light: null });
+  }
+
   function changeScale(next: Scene['scale']) {
     if (next === location.scale) return;
+    if (guide) {
+      navigate({ ...location, ...guideLocation(guide,sceneAt(clock.current,next)), scale: next });
+      return;
+    }
     const focusWorld = WORLDS[location.focus ?? 'sun'];
     const ratio = location.focus
       ? radiusFor(focusWorld,next)/radiusFor(focusWorld,location.scale)
@@ -336,7 +372,7 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
     const bounds = event.currentTarget.getBoundingClientRect();
     const ray = rayAt(view.basis,2*(event.clientX-bounds.left)/bounds.width-1,1-2*(event.clientY-bounds.top)/bounds.height);
     const family = world.parent ?? world.id;
-    const candidates = ['sun',...PLANETS,...MOONS.filter(moon=>moon.parent===family).map(moon=>moon.id)];
+    const candidates = new Set(['sun',...PLANETS,...MOONS.filter(moon=>moon.parent===family).map(moon=>moon.id),...(measuring ? pair : [])]);
     let nearest: { id: string; distance: number } | undefined;
     for(const id of candidates) {
       const distance = hitSphere(view.basis.eye,ray,scene.position[id],radiusFor(WORLDS[id],location.scale));
@@ -366,12 +402,26 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
     }
   }
 
-  function setDate(value: string) {
-    const ms = Date.parse(value+'T12:00:00Z');
-    if (Number.isFinite(ms)) {
-      cancelAnimationFrame(flight.current);
-      clock.current = clamp((ms-EPOCH)/DAY,FIRST_DAY,LAST_DAY);
-      setLocation(current=>({ ...current, days: clock.current }));
+  function setMoment(next: number) {
+    if (!Number.isFinite(next)) return;
+    cancelAnimationFrame(flight.current);
+    setSpeed(0);
+    clock.current = clamp(next,FIRST_DAY,LAST_DAY);
+    setLocation(current=>({ ...current, days: clock.current }));
+  }
+
+  function setDate(date: string, time: string) {
+    if (date && time) setMoment((Date.parse(date+'T'+time+'Z')-EPOCH)/DAY);
+  }
+
+  async function shareObservation() {
+    const url = sharedUrl(window.location.href,{ location: { ...location, days: clock.current }, layers, pair: measuring && pair[0]!==pair[1] ? pair : null });
+    setShareLink(url);
+    try {
+      await navigator.clipboard.writeText(url);
+      setShareStatus(t('관측 링크를 복사했어요.','Observation link copied.'));
+    } catch {
+      setShareStatus(t('아래 주소를 선택해 복사하세요.','Select and copy the address below.'));
     }
   }
 
@@ -395,6 +445,7 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
   const realRadius = radiusFor(world,location.scale);
   const height = location.focus === world.id ? Math.max(0,(Math.hypot(...add(location.camera.offset,scale(cameraBasis(location.camera,origin,1).back,location.camera.distance)))/realRadius-1)*world.radius) : null;
   const portrait = world.texture ? import.meta.env.BASE_URL+'space/'+world.texture+'.jpg' : null;
+  const activeGuide = GUIDES.find(item=>item.id===guide);
 
   return <main className="space-screen">
     <header className="space-top">
@@ -419,6 +470,12 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
           <button onClick={()=>{ dismissIntro(); stage.current?.focus(); }}>{t('자유 관측', 'Explore freely')}</button>
         </div>
       </aside>}
+      <section className="space-guides" aria-labelledby="space-guide-title">
+        <h2 id="space-guide-title">{t('추천 관측','Guided observations')}</h2>
+        <div className="space-detail-actions">{GUIDES.map(item=><button key={item.id} disabled={noGl}
+          aria-pressed={guide===item.id} onClick={()=>openGuide(item.id)}>{t(item.title[0],item.title[1])}</button>)}</div>
+        {activeGuide && <p role="status">{t(activeGuide.prompt[0],activeGuide.prompt[1])}</p>}
+      </section>
       <div className="space-layout">
         <section className="space-observatory" aria-label={t('태양계 관측실','Solar System viewer')}>
           <div className="space-stage" data-fallback={noGl} ref={stage} tabIndex={0} role="region" aria-label={t('3D 관측 화면','3D observing canvas')}
@@ -432,7 +489,8 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
             </div>}
             {!noGl && view?.labels.map(point=><button key={point.id} className="space-tag" data-selected={point.id===world.id} style={{ left: point.x, top: point.y }}
               onClick={()=>choose(point.id)}>{t(...WORLDS[point.id].name)}</button>)}
-            {!noGl && marker && <button className="space-tag landmark" style={{ left: marker.x, top: marker.y }} onClick={()=>choose('moon','tycho')}>{t('티코 충돌구','Tycho crater')}</button>}
+            {!noGl && marker && layers.labels && <button className="space-tag landmark" style={{ left: marker.x, top: marker.y }} onClick={()=>choose('moon','tycho')}>{t('티코 충돌구','Tycho crater')}</button>}
+            {!noGl && measuring && view && displayedFrame && <MeasurementLine pair={pair} basis={view.basis} scene={displayedFrame.scene} />}
             <div className="space-stage-top">
               <div className="space-stage-title"><span className="space-live" data-playing={Boolean(rate)} aria-hidden="true" /><strong>{location.focus ? name : t('태양계 전체','Solar System')}</strong><small>{location.scale==='real' ? t('실제 비율','True scale') : t('탐색 지도','Explorer scale')}</small></div>
               <div className="space-stage-actions">
@@ -441,9 +499,12 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
                 <button aria-expanded={finder} onClick={()=>setFinder(!finder)}>{t('천체 찾기','Find a world')} <span aria-hidden="true">⌕</span></button>
               </div>
             </div>
-            {finder && <div className="space-finder">
-              <label>{t('천체 이름','World name')}<input value={query} onChange={event=>setQuery(event.target.value)} placeholder={t('예: 목성, 유로파','e.g. Jupiter, Europa')} /></label>
+            {finder && <div className="space-finder" onKeyDown={event=>{ if (event.key==='Escape') setFinder(false); }}>
+              <label>{t('천체 이름','World name')}<input autoFocus value={query} onChange={event=>setQuery(event.target.value)}
+                onKeyDown={event=>{ if (event.key==='Enter' && visibleWorlds.length===1 && !event.nativeEvent.isComposing) choose(visibleWorlds[0].id); }}
+                placeholder={t('예: 목성, 유로파','e.g. Jupiter, Europa')} /></label>
               <div>{visibleWorlds.map(body=><button key={body.id} onClick={()=>choose(body.id)}><i style={{ background: body.color }} />{t(...body.name)}{body.parent && <small>{t(...WORLDS[body.parent].name)}</small>}</button>)}</div>
+              {!visibleWorlds.length && <p className="space-caption">{t('일치하는 천체가 없어요.','No matching worlds.')}</p>}
               <button onClick={()=>setFinder(false)}>{t('닫기','Close')}</button>
             </div>}
             {!noGl && <div className="space-stage-tools">
@@ -455,18 +516,38 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
             {!noGl && <div className="space-navigation">
               <button onClick={overview}>{t('태양계 전체','Whole system')}</button>
               <button onClick={()=>choose(world.id)}>{t('선택 천체로','Center on world')}</button>
-              {previous && <button onClick={()=>{ setPrevious({ ...location, days: clock.current }); navigate(previous,false,true); }}>{t('이전 시점','Previous view')}</button>}
+              {previous && <button onClick={()=>{ setGuide(undefined); setPrevious({ ...location, days: clock.current }); navigate(previous,false,true); }}>{t('이전 시점','Previous view')}</button>}
             </div>}
           </div>
           <div className="space-time">
             <button aria-pressed={location.scale==='real'} onClick={()=>changeScale(location.scale==='map' ? 'real' : 'map')}>{location.scale==='map' ? t('실제 비율로','Show true scale') : t('탐색 지도로','Show explorer scale')}</button>
-            <label><span>{t('관측 날짜 (UTC)','Date (UTC)')}</span><input aria-label={t('관측 날짜','Observation date')} type="date" min="1800-01-02" max="2050-12-29" value={date.toISOString().slice(0,10)} onChange={event=>setDate(event.target.value)} /></label>
+            <label><span>{t('관측 날짜 (UTC)','Date (UTC)')}</span><input aria-label={t('관측 날짜','Observation date')} type="date" min={isoAt(FIRST_DAY).slice(0,10)} max={isoAt(LAST_DAY).slice(0,10)} value={dateIso.slice(0,10)} onChange={event=>setDate(event.target.value,dateIso.slice(11,16))} /></label>
+            <label><span>{t('시·분 (UTC)','Hour and minute (UTC)')}</span><input aria-label={t('관측 시·분','Observation hour and minute')} type="time" value={dateIso.slice(11,16)} onChange={event=>setDate(dateIso.slice(0,10),event.target.value)} /></label>
             <label><span>{t('시간 재생','Time speed')}</span><select aria-label={t('시간 재생','Time speed')} value={rate ? speed : 0} disabled={!animationsEnabled || noGl}
               onChange={event=>setSpeed(event.target.value === 'live' ? 'live' : Number(event.target.value) as Exclude<Playback,'live'>)}>
-              <option value="live">{t('자동 관측 · 초당 1시간','Live view · 1 hour/sec')}</option><option value="0">{t('일시 정지','Paused')}</option><option value="-1">{t('하루씩 뒤로','−1 day/sec')}</option><option value="1">{t('하루씩 앞으로','1 day/sec')}</option><option value="20">{t('빠르게 앞으로','20 days/sec')}</option>
+              <option value="live">{t('자동 관측 · 초당 1시간','Live view · 1 hour/sec')}</option><option value="0">{t('일시 정지','Paused')}</option><option value="-20">{t('빠르게 뒤로','−20 days/sec')}</option><option value="-1">{t('하루씩 뒤로','−1 day/sec')}</option><option value="1">{t('하루씩 앞으로','1 day/sec')}</option><option value="20">{t('빠르게 앞으로','20 days/sec')}</option>
             </select></label>
-            <time className="space-observation-clock" aria-label={t('모형 시각','Simulation clock')} dateTime={date.toISOString()}>{timeFormat.format(date)} UTC</time>
+            <time className="space-observation-clock" aria-label={t('모형 시각','Simulation clock')} dateTime={dateIso}>{timeFormat.format(new Date(dateIso))} UTC</time>
           </div>
+          <div className="space-time space-time-steps" role="group" aria-label={t('시간 한 단계 이동','Step through time')}>
+            <label><span>{t('이동 간격','Step size')}</span><select value={stepHours} onChange={event=>setStepHours(Number(event.target.value))}>
+              <option value={1}>{t('1시간','1 hour')}</option><option value={24}>{t('1일','1 day')}</option><option value={168}>{t('7일','7 days')}</option>
+            </select></label>
+            <button aria-label={t('한 단계 이전','Step backward')} disabled={days<=FIRST_DAY} onClick={()=>setMoment(clock.current-stepHours/24)}>−</button>
+            <button aria-label={t('한 단계 이후','Step forward')} disabled={days>=LAST_DAY} onClick={()=>setMoment(clock.current+stepHours/24)}>+</button>
+            <button onClick={()=>setMoment(today())}>{t('현재 시각으로','Jump to now')}</button>
+          </div>
+          <details className="space-observer-tools">
+            <summary>{t('보기 설정','View settings')}</summary>
+            <div className="space-detail-actions">
+              <button disabled={noGl} onClick={()=>orbitalView(true)}>{t('궤도 위에서','Above the orbits')}</button>
+              <button disabled={noGl} onClick={()=>orbitalView(false)}>{t('궤도 옆에서','Along the orbit plane')}</button>
+              <button disabled={noGl} aria-pressed={layers.orbits} onClick={()=>toggleLayer('orbits')}>{t('궤도선 표시','Orbit paths')}</button>
+              <button disabled={noGl} aria-pressed={layers.labels} onClick={()=>toggleLayer('labels')}>{t('이름표 표시','World labels')}</button>
+            </div>
+          </details>
+          <DistanceTool pair={pair} days={days} scene={displayedFrame?.days===days ? displayedFrame.scene : undefined} measuring={measuring} onToggle={setMeasuring}
+            onPair={next=>{setGuide(undefined);setPair(next);}} onFrame={()=>frameMeasurement(pair)} noGl={noGl} />
           <p className="space-caption">{location.scale==='map' ? t('탐색 지도는 행성을 키워 거리 간격을 줄였어요.','Explorer scale enlarges worlds and compresses distances.') : t('천체 지름과 거리에 같은 축척을 적용했어요.','Diameters and distances use the same scale.')} {t('행성은 JPL 근사 위치, 위성은 학습용 궤도예요.','Planet positions are JPL approximations. Moon orbits are teaching models.')}{!animationsEnabled && <> {t('동작 줄이기가 켜져 있어요.','Reduced motion is on.')}</>}</p>
         </section>
 
@@ -493,7 +574,7 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
           </div>}
           {!noGl && location.light !== null && location.focus===world.id && <label>{t('비추는 빛의 방향','Light direction')}<input type="range" min="-135" max="135" value={location.light} onChange={event=>setLocation(current=>({ ...current, light: Number(event.target.value) }))} /></label>}
           {(world.parent ?? world.id)==='jupiter' && <button onClick={()=>openTab('jupiter-clock')}>{t('목성 위성 시계','Jupiter’s Moon Clock')}</button>}
-          {world.tilt!==undefined && <button aria-pressed={axis} onClick={()=>setAxis(!axis)}>{t('자전축 표시','Show spin axis')}</button>}
+          {world.tilt!==undefined && <button aria-pressed={layers.axis} onClick={()=>toggleLayer('axis')}>{t('자전축 표시','Show spin axis')}</button>}
           <button className="space-primary" onClick={()=>openTab('lab')}>{t('비교 실험 열기','Open comparison lab')}</button>
           {companions.length>0 && <div className="space-moons"><strong>{t('위성 둘러보기','Explore moons')}</strong>
             <div>{world.parent && <button onClick={()=>choose(world.parent!)}>{t(...WORLDS[world.parent].name)}</button>}
@@ -521,9 +602,14 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
         <details><summary>{t('관측 노트','Observation notebook')}</summary>
           <div className="space-notes">
             <button onClick={saveObservation}>{t('지금 장면 저장','Save this view')}</button>
+            <button onClick={shareObservation}>{t('관측 링크 공유','Share observation link')}</button>
             <span role="status">{noteStatus}</span>
-            {observations.map((note,index)=><button key={index} onClick={()=>{ setSpeed(0); navigate(note.location,true,true); }}>{note.title}</button>)}
+            {observations.map((note,index)=><button key={index} onClick={()=>{ setGuide(undefined); setSpeed(0); navigate(note.location,true,true); }}>{note.title}</button>)}
           </div>
+          {shareLink && <div className="space-share">
+            <label>{t('공유 주소','Share URL')}<input readOnly value={shareLink} onFocus={event=>event.currentTarget.select()} /></label>
+            <p className="space-caption" role="status">{shareStatus}</p>
+          </div>}
         </details>
         <details><summary>{t('과학 자료와 이미지 출처','Science and image credits')}</summary>
           <p><a href={NASA_FACTS}>NASA Planetary Fact Sheet</a> · <a href={NASA_TEMPERATURES}>{t('온도 자료','Temperature data')}</a> · <a href={NASA_MOONS}>{t('위성 자료','Moon facts')}</a> · <a href={JPL}>{t('JPL 행성 궤도','JPL planetary orbits')}</a> · <a href="https://nssdc.gsfc.nasa.gov/planetary/factsheet/satringfact.html">{t('토성 고리 자료','Saturn ring data')}</a></p>

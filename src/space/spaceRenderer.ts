@@ -2,12 +2,13 @@ import { moonsOf, PLANETS, WORLDS } from './spaceData';
 import { add, cameraBasis, direction, dot, length, olympusDirection, orientSurface, project, radiusFor, RADIANS, rotateLongitude, scale, spinAt, sub, tychoDirection, unit, type Basis, type Camera, type Scene, type Vec } from './spaceMath';
 
 import { FRAGMENT, VERTEX } from './spaceShaders';
+import type { Pair } from './spaceObservation';
 
 type Mesh = { buffer: WebGLBuffer; count: number; indices?: WebGLBuffer };
 type Texture = { texture: WebGLTexture; ready: boolean };
 type PointLabel = { id: string; x: number; y: number; depth: number; diameter: number };
 export type View = { basis: Basis; labels: PointLabel[]; height: number; reliefWorld?: string };
-export type Frame = { scene: Scene; camera: Camera; selected: string; focus: string | null; light: number | null; axis: boolean; width: number; height: number; days: number };
+export type Frame = { scene: Scene; camera: Camera; selected: string; focus: string | null; light: number | null; axis: boolean; orbits: boolean; labels: boolean; width: number; height: number; days: number; measured: Pair | null };
 
 const bodyForms = { potato: 1, ice: 2, volcanic: 3, haze: 4, broken: 5 };
 const ASSET_ROOT = import.meta.env.BASE_URL + 'space/';
@@ -239,10 +240,12 @@ export function createRenderer(canvas: HTMLCanvasElement, invalidate: () => void
 
     const family = WORLDS[selected].parent ?? selected;
     const familyRadius = radiusFor(WORLDS[family],scene.scale);
-    const moonIds = focus && camera.distance < familyRadius*55 ? moonsOf(family).map(x=>x.id) : [];
+    const systemMoons = focus ? moonsOf(family) : [];
+    const extent = Math.max(familyRadius*55,...systemMoons.map(moon=>length(sub(scene.position[family],scene.position[moon.id]))*6));
+    const moonIds = camera.distance < extent ? systemMoons.map(moon=>moon.id) : [];
     const closeToFamily = focus && camera.distance < familyRadius*10;
     gl.depthMask(false);
-    for (const id of [...(closeToFamily ? [] : PLANETS),...moonIds]) {
+    for (const id of frame.orbits ? [...(closeToFamily ? [] : PLANETS),...moonIds] : []) {
       if (camera.distance > radiusFor(WORLDS[selected],scene.scale)*1.85 || !focus) {
         stroke(scene.orbits[id],id === family ? [.32,.52,.79] : [.19,.28,.43],true);
       }
@@ -250,7 +253,7 @@ export function createRenderer(canvas: HTMLCanvasElement, invalidate: () => void
     gl.depthMask(true);
 
     const labels: PointLabel[] = [];
-    const visible = ['sun',...PLANETS,...moonIds];
+    const visible = new Set(['sun',...PLANETS,...moonIds,...(frame.measured ?? [])]);
     const labelCandidates = [];
     const halos: { id: string; radius: number; mesh: Mesh }[] = [];
     let drawSaturnRings = false;
@@ -264,7 +267,7 @@ export function createRenderer(canvas: HTMLCanvasElement, invalidate: () => void
       const screenSize = radius*basis.f[1]*frame.height/projected.depth;
       const extent = id === 'saturn' ? 2.5 : 1.35;
       if (projected.depth <= -radius*extent || (projected.depth>radius*extent && (Math.abs(projected.x)>1+extent*screenSize/frame.width || Math.abs(projected.y)>1+extent*screenSize/frame.height))) continue;
-      if (id !== focus && projected.depth>0 && Math.abs(projected.x)<.99 && Math.abs(projected.y)<.98) {
+      if (frame.labels && id !== focus && projected.depth>0 && Math.abs(projected.x)<.99 && Math.abs(projected.y)<.98) {
         labelCandidates.push({ id, x: (projected.x+1)/2*frame.width, y: (1-projected.y)/2*frame.height, depth: projected.depth, diameter: screenSize });
       }
       if (screenSize < .6 && projected.depth > radius) continue;
