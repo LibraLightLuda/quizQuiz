@@ -102,3 +102,42 @@ test('목성 위성 시계가 관측 시각에 따라 네 위성을 움직인다
   await expect(slider).toHaveValue('432');
   await expect(page.getByRole('button', { name: '6시간 뒤' })).toBeDisabled();
 });
+
+test('손을 떼어도 장면이 움직이며 관측을 멈추면 시각과 지구 자전이 멈춘다', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await start(page);
+  await page.getByRole('button', { name: '자유 관측', exact: true }).click();
+  const stage = page.getByRole('region', { name: '3D 관측 화면' });
+  const clock = page.locator('time[aria-label="모형 시각"]');
+  const clockValue = () => clock.getAttribute('datetime');
+  await expect(stage).toHaveAttribute('data-fallback', 'false');
+  const image = stage.locator('canvas');
+  const first = await image.screenshot();
+  const firstTime = await clockValue();
+  await expect.poll(clockValue).not.toBe(firstTime);
+  expect((await image.screenshot()).equals(first)).toBe(false);
+
+  await stage.getByRole('button', { name: '자동 관측 멈추기' }).click();
+  await expect(page.getByRole('combobox', { name: '시간 재생' })).toHaveValue('0');
+  const paused = await image.screenshot();
+  const pausedTime = await clockValue();
+  await page.waitForTimeout(550);
+  expect(await clockValue()).toBe(pausedTime);
+  expect((await image.screenshot()).equals(paused)).toBe(true);
+
+  await stage.getByRole('button', { name: '자동 관측 시작' }).click();
+  await expect.poll(clockValue).not.toBe(pausedTime);
+});
+
+test('동작 줄이기를 존중하고 화성의 올림푸스산을 실제 고도 자료로 그린다', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await start(page);
+  const speed = page.getByRole('combobox', { name: '시간 재생' });
+  await expect(speed).toBeDisabled();
+  await expect(speed).toHaveValue('0');
+  await expect(page.getByRole('button', { name: '자동 관측 멈추기' })).toHaveCount(0);
+  await page.locator('.space-destinations').getByRole('button', { name: '화성', exact: true }).click();
+  await page.getByRole('button', { name: '올림푸스산으로', exact: true }).click();
+  await expect(page.locator('.space-stage canvas')).toHaveAttribute('data-relief-world', 'mars');
+  await expect(page.getByRole('slider', { name: '비추는 빛의 방향' })).toBeVisible();
+});

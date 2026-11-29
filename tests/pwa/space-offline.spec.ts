@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+test.use({ launchOptions: { args: ['--enable-unsafe-swiftshader'] } });
+
 test('방문한 우주 체험을 하위 경로에서 오프라인으로 다시 연다',async ({ page,context })=>{
   await page.goto('./');
   await page.evaluate(()=>navigator.serviceWorker.ready.then(()=>undefined));
@@ -40,6 +42,8 @@ test('한 번 열어 본 측정 지도와 위성 좌표를 오프라인에서도
   };
   const openOlympus = async () => {
     await page.locator('.space-destinations').getByRole('button', { name: '화성', exact: true }).click();
+    await page.getByRole('button', { name: '올림푸스산으로', exact: true }).click();
+    await expect(page.locator('.space-stage canvas')).toHaveAttribute('data-relief-world', 'mars');
     await page.getByRole('button', { name: '올림푸스산 재기' }).click();
     await page.getByRole('button', { name: '예시로 재기' }).click();
     await expect(page.getByText('A에서 B까지의 지형 단면')).toBeVisible();
@@ -56,8 +60,8 @@ test('한 번 열어 본 측정 지도와 위성 좌표를 오프라인에서도
   await expect.poll(() => page.evaluate(async () => {
     const cache = await caches.open('learning-space-v1');
     const keys = (await cache.keys()).map(key => new URL(key.url).pathname);
-    return keys.filter(path => /\/(tycho-terrain|olympus-terrain|galilean-vectors)-v1\.bin$/.test(path)).length;
-  })).toBe(3);
+    return keys.filter(path => /\/(?:mars-height-v1\.png|(?:tycho-terrain|olympus-terrain|galilean-vectors)-v1\.bin)$/.test(path)).length;
+  })).toBe(4);
 
   await context.setOffline(true);
   await page.reload();

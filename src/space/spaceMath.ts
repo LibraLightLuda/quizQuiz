@@ -32,6 +32,30 @@ const ELEMENTS = [
 ];
 const MAP_DISTANCES = [6,9,13,17,25,35,46,58];
 const MAP_RADII: Record<string, number> = { sun: 2.2, mercury: .42, venus: .63, earth: .77, mars: .52, jupiter: 1.42, saturn: 1.15, uranus: .82, neptune: .81 };
+// Rotation periods from the NASA Planetary Fact Sheet, in hours. The tilted poles encode retrograde rotation.
+const ROTATION_HOURS: Record<string, number> = { sun: 25.4 * 24, mercury: 1407.6, venus: 5832.5, earth: 23.9, mars: 24.6, jupiter: 9.9, saturn: 10.7, uranus: 17.2, neptune: 16.1 };
+export const LIVE_DAYS_PER_SECOND = 1 / 24;
+
+export function spinAt(world: World, days: number, positions: Scene['position']): number {
+  if (world.parent) {
+    // Keep the same hemisphere facing the parent in the teaching model.
+    const towardParent = sub(positions[world.parent], positions[world.id]);
+    return Math.atan2(towardParent[0], towardParent[2]);
+  }
+  return -(days * 24 / ROTATION_HOURS[world.id] % 1) * TAU;
+}
+
+export function rotateLongitude([x, y, z]: Vec, rotation: number): Vec {
+  const cos = Math.cos(rotation), sin = Math.sin(rotation);
+  return [cos * x + sin * z, y, -sin * x + cos * z];
+}
+
+export function orientSurface(world: World, rotation: number, point: Vec): Vec {
+  const [x, y, z] = rotateLongitude(point, rotation);
+  const tilt = (world.tilt ?? 0) * RADIANS;
+  const c = Math.cos(tilt), s = Math.sin(tilt);
+  return [x * c - y * s, x * s + y * c, z];
+}
 
 export function radiusFor(world: World, mode: Scene['scale']): number {
   if (mode === 'real') return world.radius / KM_UNIT;
@@ -40,7 +64,7 @@ export function radiusFor(world: World, mode: Scene['scale']): number {
   return MAP_RADII[world.parent] * clamp(world.radius / parent.radius, .08, .4);
 }
 
-export function sceneAt(days: number, mode: Scene['scale']): Scene {
+export function sceneAt(days: number, mode: Scene['scale'], planetTracks?: Scene['orbits']): Scene {
   const position: Scene['position'] = { sun: [0,0,0] };
   const orbits: Scene['orbits'] = {};
   const centuries = days / 36525;
@@ -49,16 +73,18 @@ export function sceneAt(days: number, mode: Scene['scale']): Scene {
     const [a, e, inclination, longitude, perihelion, node] = el.slice(0,6).map((value, i) => value + el[6+i]*centuries);
     const distance = mode === 'real' ? a*10 : MAP_DISTANCES[index];
     const n = node * RADIANS, i = inclination * RADIANS, w = (perihelion-node)*RADIANS;
+    const sinN = Math.sin(n), cosN = Math.cos(n), sinW = Math.sin(w), cosW = Math.cos(w);
+    const sinI = Math.sin(i), cosI = Math.cos(i), minorAxis = distance * Math.sqrt(1 - e*e);
     const at = (anomaly: number): Vec => {
-      const x = distance*(Math.cos(anomaly)-e), z = distance*Math.sqrt(1-e*e)*Math.sin(anomaly);
-      const u = Math.cos(w)*x - Math.sin(w)*z, v = Math.sin(w)*x + Math.cos(w)*z;
-      return [Math.cos(n)*u-Math.sin(n)*v*Math.cos(i), v*Math.sin(i), Math.sin(n)*u+Math.cos(n)*v*Math.cos(i)];
+      const x = distance*(Math.cos(anomaly)-e), z = minorAxis*Math.sin(anomaly);
+      const u = cosW*x - sinW*z, v = sinW*x + cosW*z;
+      return [cosN*u - sinN*v*cosI, v*sinI, sinN*u + cosN*v*cosI];
     };
     const mean = ((longitude - perihelion)*RADIANS) % TAU;
     let eccentric = mean;
     for (let j = 0; j < 5; j++) eccentric -= (eccentric-e*Math.sin(eccentric)-mean)/(1-e*Math.cos(eccentric));
     position[id] = at(eccentric);
-    orbits[id] = Array.from({ length: 96 }, (_, step) => at(step * TAU / 96));
+    orbits[id] = planetTracks?.[id] ?? Array.from({ length: 96 }, (_, step) => at(step * TAU / 96));
   }
   for (const moon of MOONS) {
     const parent = WORLDS[moon.parent!];
@@ -67,7 +93,7 @@ export function sceneAt(days: number, mode: Scene['scale']): Scene {
     const tilt = (moon.orbitTilt ?? 0)*RADIANS;
     const center = position[parent.id];
     const at = (a: number): Vec => add(center, [distance*Math.sin(a), distance*Math.cos(a)*Math.sin(tilt), distance*Math.cos(a)*Math.cos(tilt)]);
-    position[moon.id] = at((moon.phase ?? 0)*RADIANS + days/moon.period!*TAU);
+    position[moon.id] = at((moon.phase ?? 0)*RADIANS - days/moon.period!*TAU);
     orbits[moon.id] = Array.from({ length: 48 }, (_, step) => at(step*TAU/48));
   }
   return { position, orbits, scale: mode };
@@ -119,3 +145,4 @@ export function zoomCamera(camera: Camera, focus: Vec, radius: number, aspect: n
 
 export const TYCHO = { lat: -43.37*RADIANS, longitude: -11.32*RADIANS, diameter: 85 };
 export const tychoDirection = direction(TYCHO.longitude, TYCHO.lat);
+export const olympusDirection = direction(-133.8*RADIANS,18.65*RADIANS);

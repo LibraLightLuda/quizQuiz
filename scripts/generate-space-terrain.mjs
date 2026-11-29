@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from 'node:fs';
+import { crc32, deflateSync } from 'node:zlib';
 
 const [moonPath, marsPath] = process.argv.slice(2);
 if (!moonPath || !marsPath) throw new Error('Usage: node scripts/generate-space-terrain.mjs <ldem_16_uint.tif> <megt90n000eb.img>');
@@ -49,5 +50,46 @@ function crop(readHeight, { name, prime, west, east, south, north }) {
   writeFileSync(new URL(`../public/space/${name}-terrain-v1.bin`, import.meta.url), target);
 }
 
+function writeMarsRelief(readHeight) {
+  const width = 1024, height = 512;
+  const scanlines = Buffer.alloc((width + 1) * height);
+  for (let y = 0; y < height; y++) {
+    const offset = y * (width + 1);
+    scanlines[offset] = 1; // PNG Sub filter for an 8-bit grayscale row.
+    let previous = 0;
+    for (let x = 0; x < width; x++) {
+      let sum = 0, count = 0;
+      for (let row = Math.floor(y * rows / height); row < Math.floor((y + 1) * rows / height); row++) {
+        for (let column = Math.floor(x * columns / width); column < Math.floor((x + 1) * columns / width); column++) {
+          sum += readHeight((column + columns / 2) % columns, row);
+          count++;
+        }
+      }
+      const intensity = Math.round(255 * Math.max(0, Math.min(1, (sum / count + 10000) / 32000)));
+      scanlines[offset + x + 1] = (intensity - previous) & 255;
+      previous = intensity;
+    }
+  }
+
+  const chunk = (type, data) => {
+    const payload = Buffer.concat([Buffer.from(type), data]);
+    const length = Buffer.alloc(4), crc = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    crc.writeUInt32BE(crc32(payload));
+    return Buffer.concat([length, payload, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  const png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(scanlines, { level: 9 })), chunk('IEND', Buffer.alloc(0))
+  ]);
+  writeFileSync(new URL('../public/space/mars-height-v1.png', import.meta.url), png);
+}
+
 crop(lunarHeights(moonPath), { name: 'tycho', prime: -180, west: -14, east: -8.625, south: -45.5, north: -41.25 });
-crop(martianHeights(marsPath), { name: 'olympus', prime: 0, west: 219.125, east: 233.375, south: 12.75, north: 24.75 });
+const mars = martianHeights(marsPath);
+crop(mars, { name: 'olympus', prime: 0, west: 219.125, east: 233.375, south: 12.75, north: 24.75 });
+writeMarsRelief(mars);

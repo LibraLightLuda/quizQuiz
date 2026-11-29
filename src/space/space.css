@@ -59,11 +59,11 @@
   overflow: hidden;
   border: 1px solid var(--space-border);
   border-radius: 17px;
-  background: radial-gradient(ellipse at 44% 67%, #18274a 0, #080f25 53%, #050818 100%);
+  background: radial-gradient(ellipse at 28% 73%, #131929 0, transparent 60%), radial-gradient(ellipse at 81% 18%, #111124 0, #050815 68%, #03050b 100%);
   touch-action: none;
   user-select: none;
 }
-.space-stage::before {
+.space-stage[data-fallback="true"]::before {
   content: '';
   position: absolute;
   z-index: -1;
@@ -79,9 +79,12 @@
 .space-stage-top, .space-navigation, .space-stage-tools { position: absolute; display: flex; gap: 6px; }
 .space-stage-top { top: 10px; left: 10px; right: 10px; justify-content: space-between; align-items: start; pointer-events: none; }
 .space-stage-top button { pointer-events: auto; }
+.space-stage-actions { display: flex; flex-shrink: 0; gap: 5px; }
+.space-stage-actions .space-playback { min-width: 44px; padding: 4px; }
 .space-stage-title { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; padding: 10px; border: 1px solid var(--space-border); border-radius: 10px; background: #0c142de8; }
 .space-stage-title small { font-size: .72rem; }
-.space-live { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #67eac9; box-shadow: 0 0 11px #67eac955; }
+.space-live { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #8a9bb7; }
+.space-live[data-playing="true"] { background: #67eac9; box-shadow: 0 0 11px #67eac955; }
 .space-stage-tools { right: 9px; bottom: 69px; flex-direction: column; }
 .space-stage-tools button { padding: 4px; width: 44px; font-size: 1.12rem; }
 .space-navigation { left: 10px; bottom: 10px; flex-wrap: wrap; }
@@ -134,6 +137,7 @@
 @media (max-width: 650px) { .space-detail-grid { grid-template-columns: minmax(0, 1fr); } }
 .space-time, .space-experiment-control { display: flex; align-items: end; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
 .space-time select, .space-time input { font-size: .85rem; }
+.space-observation-clock { min-height: 44px; display: flex; align-items: center; color: var(--space-accent); font-size: .82rem; font-variant-numeric: tabular-nums; }
 .space-panel { display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: clamp(14px, 2vw, 21px); border-radius: 17px; border: 1px solid var(--space-border); background: var(--space-panel); align-self: start; }
 .space-class { color: #9cc9fc; font-size: .75rem; font-weight: 800; letter-spacing: .04em; }
 .space-panel h2 { font-size: clamp(1.7rem, 4.2vw, 2.65rem); }

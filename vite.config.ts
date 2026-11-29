@@ -40,7 +40,7 @@ export default defineConfig(({ mode }) => {
             revision: null
           })),
           runtimeCaching: [{
-            urlPattern: /\/(?:space\/(?:[a-z-]+\.jpg|(?:tycho-terrain|olympus-terrain|galilean-vectors)-v\d+\.bin)|assets\/SpaceMode-[^/]+\.(?:js|css))$/,
+            urlPattern: /\/(?:space\/(?:[a-z-]+\.jpg|mars-height-v\d+\.png|(?:tycho-terrain|olympus-terrain|galilean-vectors)-v\d+\.bin)|assets\/SpaceMode-[^/]+\.(?:js|css))$/,
             handler: 'CacheFirst',
             options: {
               cacheName: 'learning-space-v1',

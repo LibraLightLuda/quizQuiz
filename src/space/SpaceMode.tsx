@@ -3,7 +3,7 @@ import type { SpeechRate } from '../domain/types';
 import { useLocale } from '../i18n/LocaleContext';
 import { cancelSpeech, speak, speechSupported } from '../services/speechService';
 import { JPL, LUNAR_MAP, MOONS, NASA_FACTS, NASA_MOONS, NASA_TEMPERATURES, PLANETS, SCOPE, WORLDS } from './spaceData';
-import { add, angles, cameraBasis, clamp, FOV, hitSphere, radiusFor, rayAt, RADIANS, scale, sceneAt, sub, tychoDirection, TYCHO, unit, zoomCamera, type Camera, type Scene, type Vec } from './spaceMath';
+import { add, angles, cameraBasis, clamp, FOV, hitSphere, LIVE_DAYS_PER_SECOND, olympusDirection, orientSurface, radiusFor, rayAt, RADIANS, scale, sceneAt, spinAt, sub, tychoDirection, TYCHO, unit, zoomCamera, type Camera, type Scene, type Vec } from './spaceMath';
 import { createRenderer, tychoMarker, type View } from './spaceRenderer';
 import { SpaceLab } from './SpaceLab';
 import { NightSky } from './NightSky';
@@ -14,9 +14,13 @@ type Tab = 'observe' | 'lab' | 'sky' | 'tycho' | 'olympus' | 'jupiter-clock';
 type Location = { focus: string | null; selected: string; camera: Camera; scale: Scene['scale']; days: number; light: number | null };
 type Saved = { title: string; location: Location };
 type Point = { x: number; y: number };
+type Playback = 'live' | 0 | -1 | 1 | 20;
+type ObservationFrame = { view: View; scene: Scene; days: number };
 const EPOCH = Date.UTC(2000,0,1,12);
 const DAY = 86400000;
-const TODAY = () => clamp((Date.now()-EPOCH)/DAY,-73048,18625);
+const FIRST_DAY = -73048;
+const LAST_DAY = 18625;
+const TODAY = () => clamp((Date.now()-EPOCH)/DAY,FIRST_DAY,LAST_DAY);
 const SAVE_KEY = 'numbercal.space.observations.v1';
 const INTRO_KEY = 'numbercal.space.intro.v1';
 const origin: Vec = [0,0,0];
@@ -58,24 +62,30 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
   const [noteStatus,setNoteStatus] = useState('');
   const [speaking,setSpeaking] = useState(false);
   const [axis,setAxis] = useState(false);
-  const [speed,setSpeed] = useState(0);
+  const [speed,setSpeed] = useState<Playback>('live');
   const [query,setQuery] = useState('');
   const [finder,setFinder] = useState(false);
-  const [view,setView] = useState<View>();
+  const [displayedFrame,setDisplayedFrame] = useState<ObservationFrame>();
+  const [onScreen,setOnScreen] = useState(true);
   const [noGl,setNoGl] = useState(false);
   const [revision,setRevision] = useState(0);
   const [size,setSize] = useState({ width: 1, height: 1 });
   const stage = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const renderer = useRef<ReturnType<typeof createRenderer>>(null);
+  const clock = useRef(location.days);
+  const drawnFrame = useRef<ObservationFrame>(undefined);
   const flight = useRef(0);
   const points = useRef(new Map<number,Point>());
   const moved = useRef(false);
   const world = WORLDS[location.selected];
   const name = t(...world.name);
-  const scene = useMemo(() => sceneAt(location.days,location.scale),[location.days,location.scale]);
-  const date = new Date(EPOCH+location.days*DAY);
-  const dateText = new Intl.DateTimeFormat(locale,{ dateStyle: 'medium', timeZone: 'UTC' }).format(date);
+  const reference = useMemo(() => sceneAt(location.days,location.scale),[location.days,location.scale]);
+  const view = displayedFrame?.view;
+  const date = new Date(EPOCH+(noGl ? location.days : displayedFrame?.days ?? location.days)*DAY);
+  const dayFormat = useMemo(() => new Intl.DateTimeFormat(locale,{ dateStyle: 'medium',timeZone: 'UTC' }),[locale]);
+  const timeFormat = useMemo(() => new Intl.DateTimeFormat(locale,{ hour: '2-digit',minute: '2-digit',hourCycle: 'h23',timeZone: 'UTC' }),[locale]);
+  const rate = !animationsEnabled || noGl ? 0 : speed === 'live' ? LIVE_DAYS_PER_SECOND : speed;
   const maxDistance = location.scale === 'real' ? 2150 : 450;
 
   useEffect(() => {
@@ -89,21 +99,11 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
   }, [tab,world.id]);
 
   useEffect(() => {
-    if (!speed || tab !== 'observe') return;
-    let last = performance.now();
-    const timer = window.setInterval(() => {
-      const now = performance.now();
-      const step = Math.min(180,now-last)*speed/1000;
-      last = now;
-      if (!document.hidden) setLocation(current=>({ ...current, days: clamp(current.days+step,-73048,18625) }));
-    },70);
-    return () => clearInterval(timer);
-  },[tab,speed]);
-
-  useEffect(() => {
     if (tab !== 'observe' || !stage.current || !canvas.current) return;
     const element = stage.current;
     const targetCanvas = canvas.current;
+    const visibility = new IntersectionObserver(([entry]) => setOnScreen(entry.isIntersecting));
+    visibility.observe(element);
     let active: ReturnType<typeof createRenderer> | undefined;
     const restored = () => {
       active?.dispose();
@@ -128,6 +128,7 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
     targetCanvas.addEventListener('webglcontextrestored',restored);
     return () => {
       observer.disconnect();
+      visibility.disconnect();
       targetCanvas.removeEventListener('webglcontextlost',lost);
       targetCanvas.removeEventListener('webglcontextrestored',restored);
       active?.dispose();
@@ -136,9 +137,58 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
   },[tab]);
 
   useEffect(() => {
-    if (tab !== 'observe' || !renderer.current || !size.width || !size.height) return;
-    setView(renderer.current.render({ scene, ...location, axis, ...size }));
-  },[axis,location,revision,scene,size,tab]);
+    if (tab !== 'observe' || !size.width || !size.height) return;
+    const draw = (publish: boolean) => {
+      const active = renderer.current;
+      const days = clock.current;
+      if (!active) return;
+      const scene = days === location.days ? reference : sceneAt(days,location.scale,reference.orbits);
+      const snapshot = { view: active.render({ scene, ...location, axis, ...size, days }), scene, days };
+      drawnFrame.current = snapshot;
+      if (publish) setDisplayedFrame(snapshot);
+    };
+    draw(true);
+    if (!rate || !onScreen) return;
+    let request = 0;
+    let last = 0;
+    let published = 0;
+    const tick = (now: number) => {
+      request = requestAnimationFrame(tick);
+      if (document.hidden) return;
+      if (!last) { last = now; return; }
+      const delta = now - last;
+      if (delta < 30) return;
+      last = now;
+      const next = clamp(clock.current + Math.min(delta,100)*rate/1000,FIRST_DAY,LAST_DAY);
+      if (next === clock.current) {
+        cancelAnimationFrame(request);
+        setSpeed(0);
+        return;
+      }
+      clock.current = next;
+      const publish = now-published >= 125;
+      if (publish) published = now;
+      draw(publish);
+    };
+    const resetClock = () => { last = 0; };
+    document.addEventListener('visibilitychange',resetClock);
+    request = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(request);
+      document.removeEventListener('visibilitychange',resetClock);
+    };
+  },[axis,location,onScreen,rate,reference,revision,size,tab]);
+
+  function currentScene() {
+    const frame = drawnFrame.current;
+    return frame?.scene.scale === location.scale ? frame.scene : reference;
+  }
+
+  function collisionRadius(id: string, mode: Scene['scale']) {
+    const body = WORLDS[id];
+    const extent = body.form === 'potato' ? 1.28 : id === 'saturn' ? 1.035 : 1;
+    return radiusFor(body,mode)*extent;
+  }
 
   function moveCamera(change: (camera: Camera,current: Location) => Camera) {
     cancelAnimationFrame(flight.current);
@@ -148,7 +198,6 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
   function openTab(next: Tab) {
     cancelAnimationFrame(flight.current);
     points.current.clear();
-    setSpeed(0);
     setTab(next);
   }
 
@@ -158,13 +207,17 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
     catch { /* The activity also works without storage. */ }
   }
 
-  function navigate(next: Location, remember = true) {
+  function navigate(next: Location, remember = true, restoreTime = false) {
     cancelAnimationFrame(flight.current);
-    if (remember) setPrevious(location);
-    if (!animationsEnabled || next.scale !== location.scale || noGl) {
+    const days = clock.current;
+    if (remember) setPrevious({ ...location, days });
+    if (restoreTime) clock.current = clamp(next.days,FIRST_DAY,LAST_DAY);
+    next = { ...next, days: clock.current };
+    if (!animationsEnabled || next.scale !== location.scale || noGl || next.days !== days) {
       setLocation(next);
       return;
     }
+    const scene = currentScene();
     const start = location.camera;
     const originShift = sub(scene.position[location.focus ?? 'sun'],scene.position[next.focus ?? 'sun']);
     const startOffset = add(start.offset,originShift);
@@ -178,24 +231,22 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
         offset: add(scale(startOffset,1-amount),scale(next.camera.offset,amount)),
         distance: Math.exp(Math.log(start.distance)*(1-amount)+Math.log(next.camera.distance)*amount)
       };
-      setLocation(current=>({ ...next, days: current.days, camera }));
+      setLocation({ ...next, camera });
       if (progress < 1) flight.current = requestAnimationFrame(tick);
     };
-    if (next.days !== location.days) {
-      setLocation(next);
-      return;
-    }
     flight.current = requestAnimationFrame(tick);
   }
 
-  function choose(id: string, crater = false) {
+  function choose(id: string, landmark?: 'tycho' | 'olympus') {
     const body = WORLDS[id];
     const radius = radiusFor(body,location.scale);
+    const scene = currentScene();
     const sunward = unit(sub(scene.position.sun,scene.position[id]));
-    const posture = crater ? angles(tychoDirection) : id === 'sun' ? { yaw: -.3, pitch: .28 } :
+    const posture = landmark ? angles(orientSurface(body,spinAt(body,clock.current,scene.position),landmark === 'tycho' ? tychoDirection : olympusDirection)) : id === 'sun' ? { yaw: -.3, pitch: .28 } :
       { yaw: angles(sunward).yaw + .4, pitch: .34 };
-    const distance = crater ? radius*1.062 : radius*(id === 'saturn' ? 7.3 : body.parent ? 3.75 : 5.35);
-    navigate({ ...location, selected: id, focus: id, light: crater ? 50 : null, camera: { ...posture, offset: origin, distance } });
+    const distance = radius*(landmark === 'tycho' ? 1.062 : landmark === 'olympus' ? 1.24 : id === 'saturn' ? 7.3 : body.parent ? 3.75 : 5.35);
+    if (landmark) setSpeed(0);
+    navigate({ ...location, selected: id, focus: id, light: landmark ? 25 : null, camera: { ...posture, offset: origin, distance } });
     setFinder(false);
     setQuery('');
   }
@@ -217,8 +268,8 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
 
   function zoomRatio(factor: number, x = 0, y = 0) {
     moveCamera((camera,current) => {
-      const center = scene.position[current.focus ?? 'sun'];
-      const radius = radiusFor(WORLDS[current.focus ?? 'sun'],current.scale);
+      const center = currentScene().position[current.focus ?? 'sun'];
+      const radius = collisionRadius(current.focus ?? 'sun',current.scale);
       return zoomCamera(camera,center,radius,size.width/Math.max(1,size.height),x,y,factor,maxDistance);
     });
   }
@@ -264,14 +315,14 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
     const rect = event.currentTarget.getBoundingClientRect();
     const panning = event.shiftKey || (event.buttons & 2)!==0;
     moveCamera((camera,current) => {
-      const center = scene.position[current.focus ?? 'sun'];
+      const center = currentScene().position[current.focus ?? 'sun'];
       if (other) {
         const previousGap = Math.hypot(before.x-other.x,before.y-other.y);
         const newGap = Math.hypot(point.x-other.x,point.y-other.y);
         const x = 2*((point.x+other.x)/2-rect.left)/rect.width-1;
         const y = 1-2*((point.y+other.y)/2-rect.top)/rect.height;
         const shifted = pan(camera,dx/2,dy/2,center);
-        return zoomCamera(shifted,center,radiusFor(WORLDS[current.focus ?? 'sun'],current.scale),rect.width/rect.height,x,y,clamp(previousGap/Math.max(1,newGap),.65,1.6),maxDistance);
+        return zoomCamera(shifted,center,collisionRadius(current.focus ?? 'sun',current.scale),rect.width/rect.height,x,y,clamp(previousGap/Math.max(1,newGap),.65,1.6),maxDistance);
       }
       if (panning) return pan(camera,dx,dy,center);
       return { ...camera, yaw: camera.yaw-dx*.008, pitch: clamp(camera.pitch+dy*.008,-1.54,1.54) };
@@ -279,7 +330,9 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
   }
 
   function pointerUp(event: PointerEvent<HTMLDivElement>) {
-    if (!points.current.delete(event.pointerId) || moved.current || points.current.size || !view || event.button!==0) return;
+    const frame = drawnFrame.current;
+    if (!points.current.delete(event.pointerId) || moved.current || points.current.size || !frame || event.button!==0) return;
+    const { view, scene } = frame;
     const bounds = event.currentTarget.getBoundingClientRect();
     const ray = rayAt(view.basis,2*(event.clientX-bounds.left)/bounds.width-1,1-2*(event.clientY-bounds.top)/bounds.height);
     const family = world.parent ?? world.id;
@@ -295,7 +348,7 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
   function nudge(key: string, shift = false) {
     const dx = key === 'ArrowLeft' ? -1 : key === 'ArrowRight' ? 1 : 0;
     const dy = key === 'ArrowUp' ? -1 : key === 'ArrowDown' ? 1 : 0;
-    moveCamera((camera,current)=>shift ? pan(camera,dx*28,dy*28,scene.position[current.focus ?? 'sun']) :
+    moveCamera((camera,current)=>shift ? pan(camera,dx*28,dy*28,currentScene().position[current.focus ?? 'sun']) :
       { ...camera, yaw: camera.yaw-dx*.15, pitch: clamp(camera.pitch+dy*.15,-1.54,1.54) });
   }
 
@@ -317,12 +370,15 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
     const ms = Date.parse(value+'T12:00:00Z');
     if (Number.isFinite(ms)) {
       cancelAnimationFrame(flight.current);
-      setLocation(current=>({ ...current, days: clamp((ms-EPOCH)/DAY,-73048,18625) }));
+      clock.current = clamp((ms-EPOCH)/DAY,FIRST_DAY,LAST_DAY);
+      setLocation(current=>({ ...current, days: clock.current }));
     }
   }
 
   function saveObservation() {
-    const next = [{ title: name+' · '+dateText, location },...observations].slice(0,8);
+    const days = clock.current;
+    const dateText = dayFormat.format(EPOCH+days*DAY);
+    const next = [{ title: name+' · '+dateText, location: { ...location, days } },...observations].slice(0,8);
     try {
       localStorage.setItem(SAVE_KEY,JSON.stringify(next));
       setObservations(next);
@@ -330,8 +386,9 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
     } catch { setNoteStatus(t('이 기기에 관측을 저장할 수 없어요.','Observations could not be saved on this device.')); }
   }
 
-  const marker = view && world.id==='moon'
-    ? tychoMarker(view,scene.position.moon,radiusFor(world,location.scale),size.width)
+  const marker = displayedFrame && world.id==='moon'
+    ? tychoMarker(displayedFrame.view,displayedFrame.scene.position.moon,radiusFor(world,displayedFrame.scene.scale),size.width,
+        spinAt(world,displayedFrame.days,displayedFrame.scene.position))
     : null;
   const companions = MOONS.filter(moon=>moon.parent===(world.parent ?? world.id));
   const visibleWorlds = Object.values(WORLDS).filter(value=>value.name.some(label=>label.toLowerCase().includes(query.trim().toLowerCase())));
@@ -364,21 +421,25 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
       </aside>}
       <div className="space-layout">
         <section className="space-observatory" aria-label={t('태양계 관측실','Solar System viewer')}>
-          <div className="space-stage" ref={stage} tabIndex={0} role="region" aria-label={t('3D 관측 화면','3D observing canvas')}
+          <div className="space-stage" data-fallback={noGl} ref={stage} tabIndex={0} role="region" aria-label={t('3D 관측 화면','3D observing canvas')}
             onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp}
             onPointerCancel={event=>points.current.delete(event.pointerId)} onLostPointerCapture={event=>points.current.delete(event.pointerId)}
             onContextMenu={event=>event.preventDefault()} onKeyDown={keyboard}>
-            <canvas ref={canvas} aria-hidden="true" />
+            <canvas ref={canvas} data-relief-world={view?.reliefWorld} aria-hidden="true" />
             {noGl && <div className="space-fallback">
               <div className="space-fallback-globe" style={{ backgroundColor: world.color, backgroundImage: portrait ? 'url('+portrait+')' : undefined }} />
               <p>{t('이 브라우저에서는 천체 이미지와 비교 실험을 볼 수 있어요.','Explore world images and lab activities on this browser.')}</p>
             </div>}
             {!noGl && view?.labels.map(point=><button key={point.id} className="space-tag" data-selected={point.id===world.id} style={{ left: point.x, top: point.y }}
               onClick={()=>choose(point.id)}>{t(...WORLDS[point.id].name)}</button>)}
-            {!noGl && marker && <button className="space-tag landmark" style={{ left: marker.x, top: marker.y }} onClick={()=>choose('moon',true)}>{t('티코 충돌구','Tycho crater')}</button>}
+            {!noGl && marker && <button className="space-tag landmark" style={{ left: marker.x, top: marker.y }} onClick={()=>choose('moon','tycho')}>{t('티코 충돌구','Tycho crater')}</button>}
             <div className="space-stage-top">
-              <div className="space-stage-title"><span className="space-live" aria-hidden="true" /><strong>{location.focus ? name : t('태양계 전체','Solar System')}</strong><small>{location.scale==='real' ? t('실제 비율','True scale') : t('탐색 지도','Explorer scale')}</small></div>
-              <button aria-expanded={finder} onClick={()=>setFinder(!finder)}>{t('천체 찾기','Find a world')} <span aria-hidden="true">⌕</span></button>
+              <div className="space-stage-title"><span className="space-live" data-playing={Boolean(rate)} aria-hidden="true" /><strong>{location.focus ? name : t('태양계 전체','Solar System')}</strong><small>{location.scale==='real' ? t('실제 비율','True scale') : t('탐색 지도','Explorer scale')}</small></div>
+              <div className="space-stage-actions">
+                {!noGl && animationsEnabled && <button className="space-playback" aria-label={rate ? t('자동 관측 멈추기','Pause live view') : t('자동 관측 시작','Start live view')}
+                  onClick={()=>setSpeed(rate ? 0 : 'live')}><span aria-hidden="true">{rate ? 'Ⅱ' : '▶'}</span></button>}
+                <button aria-expanded={finder} onClick={()=>setFinder(!finder)}>{t('천체 찾기','Find a world')} <span aria-hidden="true">⌕</span></button>
+              </div>
             </div>
             {finder && <div className="space-finder">
               <label>{t('천체 이름','World name')}<input value={query} onChange={event=>setQuery(event.target.value)} placeholder={t('예: 목성, 유로파','e.g. Jupiter, Europa')} /></label>
@@ -394,17 +455,19 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
             {!noGl && <div className="space-navigation">
               <button onClick={overview}>{t('태양계 전체','Whole system')}</button>
               <button onClick={()=>choose(world.id)}>{t('선택 천체로','Center on world')}</button>
-              {previous && <button onClick={()=>{ setPrevious(location); navigate(previous,false); }}>{t('이전 시점','Previous view')}</button>}
+              {previous && <button onClick={()=>{ setPrevious({ ...location, days: clock.current }); navigate(previous,false,true); }}>{t('이전 시점','Previous view')}</button>}
             </div>}
           </div>
           <div className="space-time">
             <button aria-pressed={location.scale==='real'} onClick={()=>changeScale(location.scale==='map' ? 'real' : 'map')}>{location.scale==='map' ? t('실제 비율로','Show true scale') : t('탐색 지도로','Show explorer scale')}</button>
             <label><span>{t('관측 날짜 (UTC)','Date (UTC)')}</span><input aria-label={t('관측 날짜','Observation date')} type="date" min="1800-01-02" max="2050-12-29" value={date.toISOString().slice(0,10)} onChange={event=>setDate(event.target.value)} /></label>
-            <label><span>{t('시간 재생','Time speed')}</span><select aria-label={t('시간 재생','Time speed')} value={speed} onChange={event=>setSpeed(Number(event.target.value))}>
-              <option value="0">{t('일시 정지','Paused')}</option><option value="-1">{t('하루씩 뒤로','−1 day/sec')}</option><option value="1">{t('하루씩 앞으로','1 day/sec')}</option><option value="20">{t('빠르게 앞으로','20 days/sec')}</option>
+            <label><span>{t('시간 재생','Time speed')}</span><select aria-label={t('시간 재생','Time speed')} value={rate ? speed : 0} disabled={!animationsEnabled || noGl}
+              onChange={event=>setSpeed(event.target.value === 'live' ? 'live' : Number(event.target.value) as Exclude<Playback,'live'>)}>
+              <option value="live">{t('자동 관측 · 초당 1시간','Live view · 1 hour/sec')}</option><option value="0">{t('일시 정지','Paused')}</option><option value="-1">{t('하루씩 뒤로','−1 day/sec')}</option><option value="1">{t('하루씩 앞으로','1 day/sec')}</option><option value="20">{t('빠르게 앞으로','20 days/sec')}</option>
             </select></label>
+            <time className="space-observation-clock" aria-label={t('모형 시각','Simulation clock')} dateTime={date.toISOString()}>{timeFormat.format(date)} UTC</time>
           </div>
-          <p className="space-caption">{location.scale==='map' ? t('탐색 지도는 행성을 키워 거리 간격을 줄였어요.','Explorer scale enlarges worlds and compresses distances.') : t('천체 지름과 거리에 같은 축척을 적용했어요.','Diameters and distances use the same scale.')} {t('행성은 JPL 근사 위치, 위성은 학습용 궤도예요.','Planet positions are JPL approximations. Moon orbits are teaching models.')}</p>
+          <p className="space-caption">{location.scale==='map' ? t('탐색 지도는 행성을 키워 거리 간격을 줄였어요.','Explorer scale enlarges worlds and compresses distances.') : t('천체 지름과 거리에 같은 축척을 적용했어요.','Diameters and distances use the same scale.')} {t('행성은 JPL 근사 위치, 위성은 학습용 궤도예요.','Planet positions are JPL approximations. Moon orbits are teaching models.')}{!animationsEnabled && <> {t('동작 줄이기가 켜져 있어요.','Reduced motion is on.')}</>}</p>
         </section>
 
         <aside className="space-panel">
@@ -420,12 +483,15 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
           {world.parent && !world.texture && <p className="space-caption">{t('이 위성의 형태와 표면은 학습용 시각 모형이에요.','This moon’s shape and surface are a teaching visualization.')}</p>}
           {world.id==='venus' && <p className="space-caption">{t('레이더 자료 기반 지표 지도','Terrain map based on radar data')}</p>}
           {world.id==='moon' && <div className="space-landmark">
-            <button onClick={()=>choose('moon',true)}>{t('티코 충돌구로','Fly to Tycho crater')}</button>
+            <button onClick={()=>choose('moon','tycho')}>{t('티코 충돌구로','Fly to Tycho crater')}</button>
             <strong>{t('지름 약','Diameter about')} {TYCHO.diameter} km</strong>
-            {location.light !== null && <label>{t('비추는 빛의 방향','Light direction')}<input type="range" min="-135" max="135" value={location.light} onChange={event=>setLocation(current=>({ ...current, light: Number(event.target.value) }))} /></label>}
             <button onClick={()=>openTab('tycho')}>{t('티코 충돌구 재기','Measure Tycho crater')}</button>
           </div>}
-          {world.id==='mars' && <button onClick={()=>openTab('olympus')}>{t('올림푸스산 재기','Measure Olympus Mons')}</button>}
+          {world.id==='mars' && <div className="space-landmark">
+            {!noGl && <button onClick={()=>choose('mars','olympus')}>{t('올림푸스산으로','Fly to Olympus Mons')}</button>}
+            <button onClick={()=>openTab('olympus')}>{t('올림푸스산 재기','Measure Olympus Mons')}</button>
+          </div>}
+          {!noGl && location.light !== null && location.focus===world.id && <label>{t('비추는 빛의 방향','Light direction')}<input type="range" min="-135" max="135" value={location.light} onChange={event=>setLocation(current=>({ ...current, light: Number(event.target.value) }))} /></label>}
           {(world.parent ?? world.id)==='jupiter' && <button onClick={()=>openTab('jupiter-clock')}>{t('목성 위성 시계','Jupiter’s Moon Clock')}</button>}
           {world.tilt!==undefined && <button aria-pressed={axis} onClick={()=>setAxis(!axis)}>{t('자전축 표시','Show spin axis')}</button>}
           <button className="space-primary" onClick={()=>openTab('lab')}>{t('비교 실험 열기','Open comparison lab')}</button>
@@ -456,11 +522,11 @@ export default function SpaceMode({ onExit, animationsEnabled, ttsEnabled, speec
           <div className="space-notes">
             <button onClick={saveObservation}>{t('지금 장면 저장','Save this view')}</button>
             <span role="status">{noteStatus}</span>
-            {observations.map((note,index)=><button key={index} onClick={()=>{ setSpeed(0); navigate(note.location); }}>{note.title}</button>)}
+            {observations.map((note,index)=><button key={index} onClick={()=>{ setSpeed(0); navigate(note.location,true,true); }}>{note.title}</button>)}
           </div>
         </details>
         <details><summary>{t('과학 자료와 이미지 출처','Science and image credits')}</summary>
-          <p><a href={NASA_FACTS}>NASA Planetary Fact Sheet</a> · <a href={NASA_TEMPERATURES}>{t('온도 자료','Temperature data')}</a> · <a href={NASA_MOONS}>{t('위성 자료','Moon facts')}</a> · <a href={JPL}>{t('JPL 행성 궤도','JPL planetary orbits')}</a></p>
+          <p><a href={NASA_FACTS}>NASA Planetary Fact Sheet</a> · <a href={NASA_TEMPERATURES}>{t('온도 자료','Temperature data')}</a> · <a href={NASA_MOONS}>{t('위성 자료','Moon facts')}</a> · <a href={JPL}>{t('JPL 행성 궤도','JPL planetary orbits')}</a> · <a href="https://nssdc.gsfc.nasa.gov/planetary/factsheet/satringfact.html">{t('토성 고리 자료','Saturn ring data')}</a></p>
           <p>{t('태양·행성 지도','Sun and planet maps')}: <a href={SCOPE}>Solar System Scope</a> · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a> · {t('웹용으로 크기를 줄였어요.','Resized for the web.')}</p>
           <p>{t('달 색·고도 지도','Lunar color and relief maps')}: <a href={LUNAR_MAP}>NASA Scientific Visualization Studio</a> · Ernie Wright (USRA), Noah Petro (NASA/GSFC), LRO/LROC and LOLA.</p>
         </details>
